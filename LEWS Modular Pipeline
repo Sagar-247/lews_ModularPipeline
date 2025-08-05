@@ -1,0 +1,108 @@
+# LEWS Modular Pipeline
+import pandas as pd
+import numpy as np
+
+# === 1. Landslide Index (LI) Model ===
+def compute_li(df):
+    # Assumes data is normalized [0,1] or you pre-normalize it
+    # Updated LI parameters:
+    # Rainfall (R), Water level (W), Inclinometer/Tilt (I), Soil moisture (S),
+    # Acceleration (A), Slope angle (SA), Distance to stream (D)
+    return (
+        0.30 * df['Rainfall'] +     # R
+        0.20 * df['Water_Level'] +  # W
+        0.15 * df['Tilt'] +         # I
+        0.10 * df['Soil_Moisture'] +# S
+        0.10 * df['Accel_X'] +      # A
+        0.10 * df['Slope_Angle'] +  # SA
+        0.05 * df['Distance_to_Stream']  # D
+    )
+
+
+# === 2. Slope Stability Factor (SSF) ===
+def compute_ssf(df, method="manual"):
+    if method == "manual":
+        # Manual scoring based on reclassified categories
+        aspect_score = df['Aspect'].map({
+            'North': 1.0, 'East': 0.8, 'West': 0.7, 'South': 0.4
+        })
+        lithology_score = df['Lithology'].map({
+            'Granite': 1.0, 'Schist': 0.6, 'Clay': 0.3
+        })
+        lulc_score = df['LULC'].map({
+            'Forest': 1.0, 'Agriculture': 0.6, 'Urban': 0.3, 'Barren': 0.2
+        })
+
+        ssf = 0.3 * aspect_score + 0.4 * lithology_score + 0.3 * lulc_score
+        return ssf.fillna(0.5)
+
+    elif method == "geotechnical":
+        # SSF = (C + (σ - u) * tan(φ)) / τ
+        # Assumes these columns are present in the dataframe
+        C = df['Cohesion']
+        sigma = df['Normal_Stress']
+        u = df['Pore_Pressure']
+        phi = np.radians(df['Friction_Angle'])  # convert to radians
+        tau = df['Shear_Stress']
+
+        ssf = (C + (sigma - u) * np.tan(phi)) / tau
+        return ssf.fillna(1.0)
+
+    else:
+        raise ValueError("Invalid SSF method. Choose 'manual' or 'geotechnical'")
+
+
+# === 3. Threshold Breach Score (T) ===
+def compute_threshold_breach(df):
+    def breach(row):
+        breach_count = 0
+        if row['Rainfall'] > 50: breach_count += 1
+        if row['Soil_Moisture'] > 60: breach_count += 1
+        if row['Accel_X'] > 1.5: breach_count += 1
+        if row['Vibration'] > 700: breach_count += 1
+        return breach_count / 4.0  # normalize
+    return df.apply(breach, axis=1)
+
+
+# === 4. Historical Risk Score (u) ===
+def merge_historical_score(df, history_df):
+    return df.merge(history_df[['Location', 'u']], on='Location', how='left').fillna({'u': 0.0})
+
+
+# === 5. Final LEWS Calculation ===
+def compute_lews(df, weights=(0.45, 0.35, 0.15, 0.05)):
+    W1, W2, W3, W4 = weights
+    df['LEWS'] = (
+        W1 * df['LI'] +
+        W2 * (1 - df['SSF']) +
+        W3 * df['T'] +
+        W4 * df['u']
+    )
+    return df
+
+
+# === 6. Risk Classification ===
+def classify_risk(df):
+    def classify(score):
+        if score >= 0.7:
+            return 'High'
+        elif score >= 0.4:
+            return 'Moderate'
+        else:
+            return 'Low'
+    df['Risk_Level'] = df['LEWS'].apply(classify)
+    return df
+
+
+# === Example Usage ===
+# df = pd.read_csv("sensor_data.csv")
+# historical_df = pd.read_csv("historical_risk.csv")
+
+# df['LI'] = compute_li(df)
+# df['SSF'] = compute_ssf(df, method="manual")  # or method="geotechnical"
+# df['T'] = compute_threshold_breach(df)
+# df = merge_historical_score(df, historical_df)
+# df = compute_lews(df)
+# df = classify_risk(df)
+
+# df.to_csv("lews_output.csv", index=False)
